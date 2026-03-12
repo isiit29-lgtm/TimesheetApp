@@ -1,0 +1,519 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Attendance App</title>
+
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      background: #f3f4f6;
+      margin: 0;
+      padding: 16px;
+    }
+
+    .app {
+      max-width: 900px;
+      margin: 0 auto;
+    }
+
+    h1 {
+      text-align: center;
+      margin-bottom: 20px;
+    }
+
+    .top-bar,
+    .bulk-bar {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+      align-items: center;
+    }
+
+    input,
+    button {
+      padding: 10px;
+      border-radius: 8px;
+      border: 1px solid #ccc;
+      font-size: 14px;
+    }
+
+    button {
+      background: #111827;
+      color: white;
+      border: none;
+      cursor: pointer;
+    }
+
+    button:hover {
+      opacity: 0.92;
+    }
+
+    .employee-card {
+      background: white;
+      border-radius: 12px;
+      padding: 14px;
+      margin-bottom: 12px;
+      box-shadow: 0 1px 5px rgba(0, 0, 0, 0.08);
+    }
+
+    .employee-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .employee-name {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: bold;
+      font-size: 18px;
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 10px;
+    }
+
+    .details {
+      margin-top: 10px;
+      line-height: 1.8;
+    }
+
+    .late {
+      color: #c62828;
+      font-weight: bold;
+    }
+
+    .early {
+      color: #ef6c00;
+      font-weight: bold;
+    }
+
+    .ontime {
+      color: #2e7d32;
+      font-weight: bold;
+    }
+
+    .small-note {
+      color: #666;
+      font-size: 13px;
+      margin-bottom: 12px;
+    }
+
+    .date-title {
+      margin-bottom: 12px;
+      font-size: 15px;
+      color: #333;
+    }
+
+    @media (max-width: 600px) {
+      .top-bar,
+      .bulk-bar,
+      .actions {
+        flex-direction: column;
+        align-items: stretch;
+      }
+
+      input,
+      button {
+        width: 100%;
+        box-sizing: border-box;
+      }
+    }
+  </style>
+
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+</head>
+<body>
+  <div class="app">
+    <h1>Attendance App</h1>
+
+    <div class="small-note">
+      Rules: Late after <b>07:00</b>, Early leave before <b>15:00</b>
+    </div>
+
+    <div class="top-bar">
+      <input type="date" id="selectedDate" />
+      <input type="text" id="employeeName" placeholder="Employee name" />
+      <button onclick="addEmployee()">Add Employee</button>
+      <button onclick="exportCSV()">Export CSV</button>
+      <button onclick="exportExcel()">Export Excel</button>
+    </div>
+
+    <div class="bulk-bar">
+      <button onclick="selectAllEmployees()">Select All</button>
+      <button onclick="clearSelectedEmployees()">Clear Selection</button>
+      <button onclick="bulkMark('in')">Bulk In</button>
+      <button onclick="bulkMark('out')">Bulk Out</button>
+    </div>
+
+    <div class="date-title" id="dateTitle"></div>
+    <div id="list"></div>
+  </div>
+
+  <script>
+    const STORAGE_KEY = "attendance_app_daily_v2";
+    const LATE_TIME = "07:00";
+    const EARLY_LEAVE_TIME = "15:00";
+
+    let state = JSON.parse(localStorage.getItem(STORAGE_KEY)) || {
+      employees: [],
+      records: [],
+      selectedIds: []
+    };
+
+    const selectedDateInput = document.getElementById("selectedDate");
+
+    if (!selectedDateInput.value) {
+      selectedDateInput.value = getTodayDateString();
+    }
+
+    selectedDateInput.addEventListener("change", render);
+
+    function save() {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    }
+
+    function addEmployee() {
+      const input = document.getElementById("employeeName");
+      const name = input.value.trim();
+
+      if (!name) {
+        alert("Enter employee name.");
+        return;
+      }
+
+      state.employees.push({
+        id: crypto.randomUUID(),
+        name
+      });
+
+      input.value = "";
+      save();
+      render();
+    }
+
+    function deleteEmployee(id) {
+      const ok = confirm("Delete this employee and all attendance records?");
+      if (!ok) return;
+
+      state.employees = state.employees.filter(emp => emp.id !== id);
+      state.records = state.records.filter(record => record.employeeId !== id);
+      state.selectedIds = state.selectedIds.filter(selectedId => selectedId !== id);
+
+      save();
+      render();
+    }
+
+    function editEmployee(id) {
+      const employee = state.employees.find(emp => emp.id === id);
+      if (!employee) return;
+
+      const newName = prompt("Edit employee name:", employee.name);
+      if (newName === null) return;
+
+      const trimmed = newName.trim();
+      if (!trimmed) return;
+
+      employee.name = trimmed;
+      save();
+      render();
+    }
+
+    function getRecord(employeeId, date) {
+      return state.records.find(
+        record => record.employeeId === employeeId && record.date === date
+      );
+    }
+
+    function getOrCreateRecord(employeeId, date) {
+      let record = getRecord(employeeId, date);
+
+      if (!record) {
+        record = {
+          id: crypto.randomUUID(),
+          employeeId,
+          date,
+          in: "",
+          out: ""
+        };
+        state.records.push(record);
+      }
+
+      return record;
+    }
+
+    function markIn(id) {
+      const date = selectedDateInput.value;
+      const record = getOrCreateRecord(id, date);
+
+      const time = prompt("Enter In time (example 07:00)", record.in || "07:00");
+      if (!time) return;
+
+      record.in = normalizeTime(time);
+      save();
+      render();
+    }
+
+    function markOut(id) {
+      const date = selectedDateInput.value;
+      const record = getOrCreateRecord(id, date);
+
+      const time = prompt("Enter Out time (example 15:00)", record.out || "15:00");
+      if (!time) return;
+
+      record.out = normalizeTime(time);
+      save();
+      render();
+    }
+
+    function toggleSelect(id) {
+      if (state.selectedIds.includes(id)) {
+        state.selectedIds = state.selectedIds.filter(item => item !== id);
+      } else {
+        state.selectedIds.push(id);
+      }
+      save();
+      render();
+    }
+
+    function selectAllEmployees() {
+      state.selectedIds = state.employees.map(emp => emp.id);
+      save();
+      render();
+    }
+
+    function clearSelectedEmployees() {
+      state.selectedIds = [];
+      save();
+      render();
+    }
+
+    function bulkMark(type) {
+      if (state.selectedIds.length === 0) {
+        alert("Select employees first.");
+        return;
+      }
+
+      const defaultTime = type === "in" ? "07:00" : "15:00";
+      const time = prompt(
+        `Enter ${type === "in" ? "In" : "Out"} time for selected employees:`,
+        defaultTime
+      );
+
+      if (!time) return;
+
+      const normalized = normalizeTime(time);
+      const date = selectedDateInput.value;
+
+      state.selectedIds.forEach(id => {
+        const record = getOrCreateRecord(id, date);
+        if (type === "in") record.in = normalized;
+        if (type === "out") record.out = normalized;
+      });
+
+      save();
+      render();
+    }
+
+    function getStatus(record) {
+      if (!record) return "No Record";
+
+      const late = record.in && record.in > LATE_TIME;
+      const early = record.out && record.out < EARLY_LEAVE_TIME;
+
+      if (!record.in && !record.out) return "No Record";
+      if (late && early) return "Late / Left Early";
+      if (late) return "Late";
+      if (early) return "Left Early";
+      return "On Time";
+    }
+
+    function getStatusHtml(record) {
+      const status = getStatus(record);
+
+      if (status === "Late / Left Early") {
+        return '<span class="late">Late</span> / <span class="early">Left Early</span>';
+      }
+      if (status === "Late") {
+        return '<span class="late">Late</span>';
+      }
+      if (status === "Left Early") {
+        return '<span class="early">Left Early</span>';
+      }
+      if (status === "No Record") {
+        return '<span class="ontime">No Record</span>';
+      }
+      return '<span class="ontime">On Time</span>';
+    }
+
+    function getTotalHours(record) {
+      if (!record || !record.in || !record.out) return "-";
+
+      const [inHour, inMinute] = record.in.split(":").map(Number);
+      const [outHour, outMinute] = record.out.split(":").map(Number);
+
+      const inTotal = inHour * 60 + inMinute;
+      const outTotal = outHour * 60 + outMinute;
+
+      if (outTotal <= inTotal) return "-";
+
+      const diffMinutes = outTotal - inTotal;
+      return (diffMinutes / 60).toFixed(2);
+    }
+
+    function exportCSV() {
+      if (state.records.length === 0) {
+        alert("No attendance records to export.");
+        return;
+      }
+
+      let csv = "Date,Employee Name,In Time,Out Time,Total Hours,Status\n";
+
+      const sortedRecords = getSortedRecords();
+
+      sortedRecords.forEach(record => {
+        const employee = state.employees.find(emp => emp.id === record.employeeId);
+        if (!employee) return;
+
+        csv += `"${record.date}","${employee.name}","${record.in || ""}","${record.out || ""}","${getTotalHours(record)}","${getStatus(record)}"\n`;
+      });
+
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "attendance-report-by-date.csv";
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+    }
+
+    function exportExcel() {
+      if (state.records.length === 0) {
+        alert("No attendance records to export.");
+        return;
+      }
+
+      const rows = [];
+      const sortedRecords = getSortedRecords();
+
+      sortedRecords.forEach(record => {
+        const employee = state.employees.find(emp => emp.id === record.employeeId);
+        if (!employee) return;
+
+        rows.push({
+          Date: record.date,
+          "Employee Name": employee.name,
+          "In Time": record.in || "",
+          "Out Time": record.out || "",
+          "Total Hours": getTotalHours(record),
+          Status: getStatus(record)
+        });
+      });
+
+      const worksheet = XLSX.utils.json_to_sheet(rows);
+      const workbook = XLSX.utils.book_new();
+
+      XLSX.utils.book_append_sheet(workbook, worksheet, "Attendance");
+      XLSX.writeFile(workbook, "attendance-report.xlsx");
+    }
+
+    function getSortedRecords() {
+      return [...state.records].sort((a, b) => {
+        if (a.date !== b.date) return a.date.localeCompare(b.date);
+
+        const empA = state.employees.find(e => e.id === a.employeeId)?.name || "";
+        const empB = state.employees.find(e => e.id === b.employeeId)?.name || "";
+        return empA.localeCompare(empB);
+      });
+    }
+
+    function render() {
+      const list = document.getElementById("list");
+      const selectedDate = selectedDateInput.value;
+
+      document.getElementById("dateTitle").innerHTML = `Showing records for: <b>${selectedDate}</b>`;
+
+      if (state.employees.length === 0) {
+        list.innerHTML = "<p>No employees yet.</p>";
+        return;
+      }
+
+      let html = "";
+
+      state.employees.forEach(emp => {
+        const checked = state.selectedIds.includes(emp.id) ? "checked" : "";
+        const record = getRecord(emp.id, selectedDate);
+
+        html += `
+          <div class="employee-card">
+            <div class="employee-top">
+              <div class="employee-name">
+                <input type="checkbox" ${checked} onchange="toggleSelect('${emp.id}')" />
+                <span>${escapeHtml(emp.name)}</span>
+              </div>
+            </div>
+
+            <div class="actions">
+              <button onclick="markIn('${emp.id}')">In</button>
+              <button onclick="markOut('${emp.id}')">Out</button>
+              <button onclick="editEmployee('${emp.id}')">Edit</button>
+              <button onclick="deleteEmployee('${emp.id}')">Delete</button>
+            </div>
+
+            <div class="details">
+              <div>In: <b>${record?.in || "-"}</b></div>
+              <div>Out: <b>${record?.out || "-"}</b></div>
+              <div>Total Hours: <b>${getTotalHours(record)}</b></div>
+              <div>Status: ${getStatusHtml(record)}</div>
+            </div>
+          </div>
+        `;
+      });
+
+      list.innerHTML = html;
+    }
+
+    function getTodayDateString() {
+      const now = new Date();
+      const offset = now.getTimezoneOffset();
+      const localDate = new Date(now.getTime() - offset * 60000);
+      return localDate.toISOString().split("T")[0];
+    }
+
+    function normalizeTime(value) {
+      const trimmed = value.trim();
+      const match = trimmed.match(/^(\d{1,2}):(\d{2})$/);
+
+      if (!match) return trimmed;
+
+      const hour = String(Math.min(Math.max(parseInt(match[1], 10), 0), 23)).padStart(2, "0");
+      const minute = String(Math.min(Math.max(parseInt(match[2], 10), 0), 59)).padStart(2, "0");
+
+      return `${hour}:${minute}`;
+    }
+
+    function escapeHtml(text) {
+      return text
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;")
+        .replaceAll("'", "&#039;");
+    }
+
+    render();
+  </script>
+</body>
+</html>
